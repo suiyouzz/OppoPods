@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import moe.chenxy.oppopods.utils.canShowConnectionUi
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.media.MediaRoute2Info
@@ -68,6 +69,9 @@ object RfcommController {
     private var currentAnc: Int = 1
     private var currentAncVariant: Int = -1
     private var currentDeviceColor: Int? = null
+    @Volatile private var popupSession = 0L
+    @Volatile private var transientUiAllowedForSession = false
+    @Volatile private var popupProduct: String? = null
     private var currentGameMode: Boolean = false
     private var currentEqPresetId: Int = -1
     private var currentDeviceEqPresets: List<EqDevicePreset> = emptyList()
@@ -124,6 +128,10 @@ object RfcommController {
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(p0: Context?, p1: Intent?) {
+            if (p1?.action == Intent.ACTION_SCREEN_OFF) {
+                transientUiAllowedForSession = false
+                return
+            }
             p1?.let { handleUIEvent(it, p0) }
         }
     }
@@ -652,7 +660,7 @@ object RfcommController {
 
         if (shouldShowToast) {
             mShowedConnectedToast = true
-            if (showConnectionBatteryIslandEnabled) {
+            if (showConnectionBatteryIslandEnabled && transientUiAllowedForSession && context.canShowConnectionUi()) {
                 MiuiStrongToastUtil.showPodsBatteryToastByMiuiBt(
                     context,
                     batteryParams,
@@ -660,9 +668,9 @@ object RfcommController {
                     mDevice
                 )
             }
-            if (showConnectionPopupEnabled) {
-                showConnectionPopup(context, batteryParams)
-            }
+        }
+        if (showConnectionPopupEnabled && (shouldShowToast || SystemClock.elapsedRealtime() - popupSession < connectionPopupDismissSeconds * 1000L)) {
+            showConnectionPopup(context, batteryParams)
         }
         if (showConnectionNotificationEnabled) {
             MiuiStrongToastUtil.showPodsNotificationByMiuiBt(
@@ -688,32 +696,30 @@ object RfcommController {
         setRegularBatteryLevel(lastTempBatt)
     }
 
-    private fun showConnectionPopup(context: Context, batteryParams: BatteryParams) {
-        try {
-            Intent().apply {
-                setClassName(BuildConfig.APPLICATION_ID, "moe.chenxy.oppopods.ConnectionPopupActivity")
-                putBatteryStatus(batteryParams)
-                putExtra("device_name", currentDeviceDisplayName())
-                putExtra(
-                    OppoPodsPrefsKey.CONNECTION_POPUP_DISMISS_SECONDS,
-                    connectionPopupDismissSeconds
-                )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                context.startActivity(this)
+    private fun showConnectionPopup(context: Context, batteryParams: BatteryParams?) {
+        runCatching {
+            val device = mDevice
+            if (!transientUiAllowedForSession || !context.canShowConnectionUi()) return
+            if (!isPodConnected || device.bondState != BluetoothDevice.BOND_BONDED) return
+            if (batteryParams != null) {
+                val active = socket ?: return
+                if (!isActiveRfcommSocket(active) || !active.isConnected || active.remoteDevice != device) return
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to show connection popup", e)
-        }
-    }
-
-    private fun currentDeviceDisplayName(): String {
-        return if (::mDevice.isInitialized) {
-            mDevice.alias?.takeIf { it.isNotBlank() }
-                ?: mDevice.name
-                ?: cachedDeviceName
-        } else {
-            cachedDeviceName
-        }
+            context.sendBroadcast(Intent(NativeConnectionPopup.ACTION).apply {
+                putExtra("popup_product", popupProduct ?: activeProfile.modelId)
+                val savedColor = context.getSharedPreferences("oppopods_settings", Context.MODE_PRIVATE)
+                    .getInt("device_color_addr_" + device.address.replace(":", "").uppercase(), -1)
+                putExtra("popup_color", currentDeviceColor ?: savedColor)
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                putExtra("popup_session", popupSession)
+                putExtra("popup_early", batteryParams == null)
+                setPackage("com.xiaomi.bluetooth")
+                putExtra(BluetoothDevice.EXTRA_DEVICE, device)
+                putExtra("sent_at", SystemClock.elapsedRealtime())
+                putExtra(OppoPodsPrefsKey.CONNECTION_POPUP_DISMISS_SECONDS, connectionPopupDismissSeconds)
+                if (batteryParams != null) putBatteryStatus(batteryParams)
+            })
+        }.onFailure { Log.w(TAG, "Native popup request skipped", it) }
     }
 
     private val routeCallback = object : MediaRouter2.RouteCallback() {
@@ -750,6 +756,7 @@ object RfcommController {
             currentSpatialAudioMode = SpatialAudioMode.OFF
             currentSpatialSound = false
         }
+        transientUiAllowedForSession = context.canShowConnectionUi()
         mContext = context
         mDevice = device
         mPrefs = prefs
@@ -776,6 +783,7 @@ object RfcommController {
         Log.d(TAG, "RFCOMM connection method initial: ${rfcommConnectionMethod.preferenceValue}")
 
         context.registerReceiver(broadcastReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
             this.addAction(OppoPodsAction.ACTION_ANC_SELECT)
             this.addAction(OppoPodsAction.ACTION_ANC_VARIANT_SELECT)
             this.addAction(OppoPodsAction.ACTION_CALIBRATION_COMMAND)
@@ -797,6 +805,9 @@ object RfcommController {
             this.addAction(OppoPodsAction.ACTION_ACTIVE_PROFILE_CHANGED)
         }, Context.RECEIVER_EXPORTED)
 
+        popupSession = SystemClock.elapsedRealtime()
+        popupProduct = context.getSharedPreferences("oppopods_settings", Context.MODE_PRIVATE)
+            .getString("popup_model_${device.address}", null)
         currentDeviceColor = DeviceAppearanceStore.getColor(context, device.address, activeProfile.id)
 
         Intent(OppoPodsAction.ACTION_PODS_CONNECTED).apply {
@@ -820,6 +831,7 @@ object RfcommController {
 
         isPodConnected = true
         firstBatteryReceived = false
+        if (showConnectionPopupEnabled) showConnectionPopup(context, null)
 
         // Start persistent RFCOMM connection and battery polling
         CoroutineScope(Dispatchers.IO).launch {
@@ -1074,6 +1086,11 @@ object RfcommController {
 
         // Try parse 0x8103 product id -> rebuild profile from the bundled model whitelist
         val productId = ProductIdParser.parse(packet)
+        if (productId != null && productId.matches(Regex("[0-9a-fA-F]{6}"))) {
+            popupProduct = productId.uppercase()
+            mContext?.getSharedPreferences("oppopods_settings", Context.MODE_PRIVATE)?.edit()
+                ?.putString("popup_model_${mDevice.address}", popupProduct)?.apply()
+        }
         if (productId != null) {
             Log.d(TAG, "Product id received: $productId")
             val context = mContext
@@ -1174,8 +1191,13 @@ object RfcommController {
             return
         }
 
-        // Try parse as batch query response for game mode (Cmd=0x810D)
-        val gameModeResult = GameModeParser.parseForFeature(packet, activeProfile.gameModeFeatureId())
+        // 0x810D can contain both switches. Apply dual device before the game-mode return.
+        val batchStatus = GameModeParser.parseStatus(packet)
+        batchStatus?.dualDevice?.let {
+            currentDualDevice = it
+            changeUIDualDeviceStatus(it)
+        }
+        val gameModeResult = batchStatus?.gameModeFor(activeProfile.gameModeFeatureId())
         if (gameModeResult != null) {
             Log.d(TAG, "Game mode received: $gameModeResult")
             lastGameModeStatusUpdateMs = SystemClock.elapsedRealtime()
@@ -1195,16 +1217,11 @@ object RfcommController {
             return
         }
 
-        // Try parse batch status for autoPlayPause / dualDevice / spatialSound
-        val batchStatus = GameModeParser.parseStatus(packet)
+        // Remaining batch status for autoPlayPause / spatialSound
         if (batchStatus != null) {
             batchStatus.autoPlayPause?.let {
                 currentAutoPlayPause = it
                 changeUIAutoPlayPauseStatus(it)
-            }
-            batchStatus.dualDevice?.let {
-                currentDualDevice = it
-                changeUIDualDeviceStatus(it)
             }
             batchStatus.spatialSound?.let {
                 if (!remoteSupportsHeadsetSpatialType) {

@@ -32,7 +32,7 @@ object MiBluetoothToastHook : HookContext() {
     private const val NOTIFICATION_ID = 10003
     private const val NOTIFICATION_TAG_PREFIX = "BTHeadset"
     private const val LEGACY_ISLAND_NOTIFICATION_TAG_PREFIX = "BTHeadsetIsland"
-    private const val CONNECTION_CHANNEL_ID = "oppopods_connection_notification"
+    private const val CONNECTION_CHANNEL_ID = "oppopods_connection_notification_silent"
     private const val CONNECTION_CHANNEL_NAME = "OppoPods"
     private const val PENDING_INTENT_FLAGS =
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -43,9 +43,15 @@ object MiBluetoothToastHook : HookContext() {
     private var notificationReceiver: BroadcastReceiver? = null
     private var notificationReceiverContext: Context? = null
 
+    private data class ConnectionNotificationContent(
+        val title: String,
+        val text: String,
+        val island: Boolean
+    )
+
     override fun onHook() {
         var notificationSettings = NotificationSettings.fromPrefs(prefs)
-        val lastNotificationIslandStyle = mutableMapOf<String, Boolean>()
+        val lastNotificationContent = mutableMapOf<String, ConnectionNotificationContent>()
         var lastNotificationDevice: BluetoothDevice? = null
         var lastNotificationBatteryParams: BatteryParams? = null
         var lastNotificationRfcommConnected: Boolean = true
@@ -77,7 +83,7 @@ object MiBluetoothToastHook : HookContext() {
                     }
                     .mapNotNull { it.tag }
                     .forEach { cancelNotificationByTag(notificationManager, it) }
-                lastNotificationIslandStyle.clear()
+                lastNotificationContent.clear()
                 lastNotificationDevice = null
                 lastNotificationBatteryParams = null
             } catch (e: Exception) {
@@ -188,18 +194,23 @@ object MiBluetoothToastHook : HookContext() {
                 val contentText: String = caseBattStr + leftEar + rightEar
                 val notificationManager = context.getSystemService("notification") as NotificationManager
                 val activeNotificationTag = notificationTag(address)
-                val previousIslandStyle = lastNotificationIslandStyle[address]
+                val postedContent = ConnectionNotificationContent(notificationTitle, contentText, showNotificationAsIsland)
+                val previousContent = lastNotificationContent[address]
+                // Periodic battery polls should not repost an unchanged lock-screen notification.
+                if (previousContent == postedContent) return
                 cancelNotificationByTag(notificationManager, legacyIslandNotificationTag(address))
-                if (previousIslandStyle == true && !showNotificationAsIsland) {
+                if (previousContent?.island == true && !showNotificationAsIsland) {
                     cancelNotificationByTag(notificationManager, activeNotificationTag)
                 }
                 notificationManager.createNotificationChannel(
                     NotificationChannel(
                         CONNECTION_CHANNEL_ID,
                         CONNECTION_CHANNEL_NAME,
-                        NotificationManager.IMPORTANCE_DEFAULT
+                        NotificationManager.IMPORTANCE_LOW
                     ).apply {
                         setSound(null, null)
+                        enableVibration(false)
+                        enableLights(false)
                         setAllowBubbles(true)
                     }
                 )
@@ -237,7 +248,8 @@ object MiBluetoothToastHook : HookContext() {
                 )
                 val focusExtras = if (showNotificationAsIsland) FocusNotification.buildV3 {
                     val logo = createPicture("key_headset", headsetIcon)
-                    enableFloat = true
+                    enableFloat = false
+                    islandFirstFloat = false
                     ticker = notificationTitle
                     updatable = true
 //                    tickerPic = logo
@@ -324,8 +336,7 @@ object MiBluetoothToastHook : HookContext() {
                     Notification.Builder(context, CONNECTION_CHANNEL_ID)
                         .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                         .setWhen(0L)
-                        .setTicker(notificationTitle)
-                        .setDefaults(-1)
+                        .setOnlyAlertOnce(true)
                         .setContentTitle(notificationTitle)
                         .setContentText(contentText)
                         .setContentIntent(pendingIntent)
@@ -337,7 +348,7 @@ object MiBluetoothToastHook : HookContext() {
                         .build(),
                     SystemApisUtils.getUserAllUserHandle()
                 )
-                lastNotificationIslandStyle[address] = showNotificationAsIsland
+                lastNotificationContent[address] = postedContent
                 lastNotificationDevice = bluetoothDevice
                 lastNotificationBatteryParams = batteryParams
                 lastNotificationRfcommConnected = rfcommConnected
@@ -353,7 +364,7 @@ object MiBluetoothToastHook : HookContext() {
                     val notificationManager = context.getSystemService("notification") as NotificationManager
                     cancelNotificationByTag(notificationManager, notificationTag(address))
                     cancelNotificationByTag(notificationManager, legacyIslandNotificationTag(address))
-                    lastNotificationIslandStyle.remove(address)
+                    lastNotificationContent.remove(address)
                     lastNotificationDevice = null
                     lastNotificationBatteryParams = null
                 }
@@ -365,6 +376,7 @@ object MiBluetoothToastHook : HookContext() {
         fun initializeNotificationReceiver(instance: Any?) {
             val context = getObjectField(instance, "mContext") as Context
             if (notificationReceiver != null) return
+            moe.chenxy.oppopods.pods.NativeConnectionPopup.register(context)
             notificationSettings = loadNotificationSettings(context)
             cacheNotificationSettings(context, notificationSettings)
             if (!notificationSettings.showConnectionNotification) {
@@ -513,6 +525,7 @@ object MiBluetoothToastHook : HookContext() {
     }
 
     override fun onHotReloading() {
+        moe.chenxy.oppopods.pods.NativeConnectionPopup.unregister()
         notificationReceiver?.let { receiver ->
             runCatching { notificationReceiverContext?.unregisterReceiver(receiver) }
         }

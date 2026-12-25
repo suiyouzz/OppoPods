@@ -39,6 +39,7 @@ object FocusIslandUtil {
         durationSeconds: Int = OppoPodsPrefsKey.DEFAULT_TEMPORARY_BATTERY_ISLAND_DURATION_SECONDS,
         deviceName: String? = null
     ): Boolean {
+        if (!context.canShowConnectionUi()) return false
         try {
             val islandDurationSeconds = durationSeconds.takeIf {
                 it in OppoPodsPrefsKey.TEMPORARY_BATTERY_ISLAND_DURATION_SECOND_OPTIONS
@@ -220,6 +221,7 @@ object FocusIslandUtil {
                 .addExtras(extras)
                 .build()
 
+            if (!context.canShowConnectionUi()) return false
             nm.notify(NOTIFICATION_ID, notification)
 
             Handler(Looper.getMainLooper()).postDelayed({

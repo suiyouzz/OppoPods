@@ -285,11 +285,12 @@ fun ProfilesPage(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.End,
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TextButton(
+                        modifier = Modifier.fillMaxWidth(),
                         text = stringResource(R.string.official_artwork_download_images),
                         onClick = {
                             OfficialArtworkRepository.downloadImages(context, modelId, preferredColor)
@@ -297,6 +298,7 @@ fun ProfilesPage(
                         enabled = enabled,
                     )
                     TextButton(
+                        modifier = Modifier.fillMaxWidth(),
                         text = stringResource(R.string.official_artwork_download_model),
                         onClick = {
                             OfficialArtworkRepository.downloadModel(context, modelId, preferredColor)

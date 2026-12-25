@@ -890,13 +890,10 @@ object GameModeParser {
         val autoPlayPause: Boolean? = null,
         val dualDevice: Boolean? = null,
         val spatialSound: Boolean? = null
-    )
-
-    fun parseForFeature(data: ByteArray, featureId: Int): Boolean? {
-        val status = parseStatus(data) ?: return null
-        return when (featureId) {
-            GameModeFeature.LOW_LATENCY -> status.lowLatencyEnabled
-            else -> status.mainEnabled
+    ) {
+        fun gameModeFor(featureId: Int): Boolean? = when (featureId) {
+            GameModeFeature.LOW_LATENCY -> lowLatencyEnabled
+            else -> mainEnabled
         }
     }
 

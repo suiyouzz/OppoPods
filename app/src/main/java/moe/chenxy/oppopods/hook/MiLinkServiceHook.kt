@@ -1240,13 +1240,44 @@ object MiLinkServiceHook : HookContext() {
         return false
     }
 
+    private var lastControl: WeakReference<View>? = null
+    private fun refreshMiCard(view: View) {
+        if (!view.isAttachedToWindow) return
+        val root = view.rootView
+        runCatching { MiCardBattery.apply(root, currentBattery) }.onFailure { Log.w(TAG, "Battery UI skipped", it) }
+        MiCardShape.apply(root, view, activeHandler() === gameModeHandler && currentGameMode, activeHandler() === gameModeHandler)
+    }
+
     private fun applyCustomButtonAppearance(view: View?, handler: CustomButtonHandler) {
         val target = view ?: return
+        target.post { refreshMiCard(target) }
         val active = handler.isActive()
         setSynergyTitle(target, handler.title())
         applySubtitle(target, target.id, handler.subtitle(active))
         applyIcon(target, target.id, handler.icon(target))
     }
+
+    private fun bindGameControl(view: View, subtitle: TextView) {
+        if (activeHandler() !== gameModeHandler) return
+        val owner = currentAddress ?: return
+        val click = View.OnClickListener { clicked ->
+            runCatching {
+                if (!view.isAttachedToWindow || currentAddress != owner || activeHandler() !== gameModeHandler ||
+                    !consumeCustomButtonClick()) return@runCatching
+                val desired = !currentGameMode
+                sendOppoGameMode(desired, clicked.context)
+                Log.d(TAG, "MiCard game requested=$desired")
+                view.postDelayed({
+                    if (owner == currentAddress) runCatching { requestBluetoothStatus("game-confirm") }
+                }, 800L)
+            }.onFailure { Log.w(TAG, "Game button dispatch failed", it) }
+        }
+        listOfNotNull(view, findViewByEntryName(view, "item_cardview"), findViewByEntryName(view, "item_container"))
+            .distinct().forEach { it.setOnClickListener(click) }
+        gameSubtitle = WeakReference(subtitle)
+    }
+
+    private var gameSubtitle: WeakReference<TextView>? = null
 
     private fun installLowerButtonClick(detail: View, control: View?, card: View?) {
         listOfNotNull(control, card).distinct().forEach { target ->
@@ -1546,6 +1577,18 @@ object MiLinkServiceHook : HookContext() {
                         currentAddress?.let { knownOppoAddresses.add(it.uppercase()) }
                         saveState(context)
                         notifyFindRingChanged()
+                    }
+                }
+                if (intent?.action == OppoPodsAction.ACTION_PODS_BATTERY_CHANGED || intent?.action == OppoPodsAction.ACTION_PODS_GAME_MODE_CHANGED) {
+                    lastControl?.get()?.takeIf { it.isAttachedToWindow }?.let { control ->
+                        control.post {
+                            if (lastControl?.get() === control && control.isAttachedToWindow) {
+                                if (activeHandler() === gameModeHandler) gameSubtitle?.get()?.takeIf { it.isAttachedToWindow && it.rootView === control.rootView }?.let {
+                                    it.text = gameModeHandler.subtitle(currentGameMode)
+                                }
+                                refreshMiCard(control)
+                            }
+                        }
                     }
                 }
                 Log.d(TAG, "state action=${intent?.action} address=$currentAddress name=$currentName anc=$currentAnc gameMode=$currentGameMode spatial=$currentSpatialAudioMode spatialSound=$currentSpatialSound miLinkSpatialEnabled=$milinkSpatialAudioOptionEnabled rawBattery=${currentBattery.debugString()} miLinkBattery=${miLinkBatteryLevels()}")
@@ -2002,6 +2045,27 @@ object MiLinkServiceHook : HookContext() {
                 ?: return
             subtitle.text = text ?: ""
             subtitle.visibility = if (text == null) View.GONE else View.VISIBLE
+            if (text != null) {
+                fun styleCard() = runCatching {
+                    if (!subtitle.isAttachedToWindow || subtitle.text.toString() != text.toString()) return@runCatching
+                    fun labels(parent: View, query: String): List<TextView> {
+                        val hits = ArrayList<View>()
+                        parent.findViewsWithText(hits, query, View.FIND_VIEWS_WITH_TEXT)
+                        return hits.filterIsInstance<TextView>()
+                    }
+                    val caption = activeHandler()?.title()?.toString().orEmpty()
+                    val title = if (caption.isNotEmpty()) labels(view, caption).firstOrNull() else null
+                    val ink = title?.currentTextColor ?: android.graphics.Color.WHITE
+                    subtitle.setTextColor(ink)
+                    subtitle.alpha = 0.82f
+                    lastControl = WeakReference(view)
+                    bindGameControl(view, subtitle)
+                    refreshMiCard(view)
+                    Log.d(TAG, "Card V9 ink=${subtitle.currentTextColor} button=${view.width}x${view.height}")
+                }.onFailure { Log.w(TAG, "Card V9 skipped", it) }
+                subtitle.post { styleCard() }
+                subtitle.postDelayed({ styleCard() }, 380L)
+            }
             Log.d(TAG, "applySubtitle set text=$text")
         }.onFailure { Log.w(TAG, "applySubtitle failed", it) }
     }

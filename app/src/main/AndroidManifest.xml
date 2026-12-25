@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <queries>
+        <package android:name="com.milink.service" />
         <package android:name="com.heytap.headset" />
     </queries>
 
@@ -38,13 +39,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <activity android:name=".ConnectionPopupActivity"
-            android:theme="@style/Theme.OppoPods.Popup"
-            android:taskAffinity=""
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|mnc|colorMode|density|fontScale|fontWeightAdjustment|keyboard|layoutDirection|locale|mcc|navigation|smallestScreenSize|touchscreen|uiMode"
-            android:exported="true" />
         <!-- 跨进程供图：被 hook 的系统进程读取当前配置档的岛图/通知图 -->
         <provider
             android:name=".pods.PodImageProvider"

@@ -16,6 +16,28 @@ class PodImageProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val ctx = context ?: return null
+        if (uri.pathSegments.firstOrNull() == "popup") {
+            val uid = android.os.Binder.getCallingUid()
+            if (uid != android.os.Process.myUid() && uid != ctx.packageManager.getPackageUid("com.xiaomi.bluetooth", 0)) return null
+            val parts = uri.pathSegments
+            if (parts.size != 4 || !parts[1].matches(Regex("[0-9A-F]{6}"))) return null
+            val pid = parts[1]
+            val color = parts[2].toIntOrNull() ?: return null
+            val key = if (color in 0..255) OfficialArtworkStore.Key(pid, color) else {
+                OfficialArtworkStore.currentKey(ctx)?.takeIf { it.productId == pid } ?: run {
+                    val root = OfficialArtworkStore.imagesDirectory(ctx, OfficialArtworkStore.Key(pid, 0)).parentFile
+                    val only = root?.listFiles()?.filter { it.isDirectory && it.name.startsWith("${pid}_") }?.singleOrNull() ?: return null
+                    OfficialArtworkStore.Key(pid, only.name.substringAfter('_').toIntOrNull() ?: return null)
+                }
+            }
+            val file = when (parts[3]) {
+                "animated_model" -> java.io.File(OfficialArtworkStore.modelsDirectory(ctx, key), "model.bin")
+                "left", "right", "box", "detail" -> java.io.File(OfficialArtworkStore.imagesDirectory(ctx, key), parts[3] + ".png")
+                else -> return null
+            }
+            if (!file.isFile || file.length() !in 1L..33554432L) return null
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         val file = PodImageStore.resolve(ctx, uri) ?: return null
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
